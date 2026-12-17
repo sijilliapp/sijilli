@@ -11,6 +11,7 @@ import '../providers/auth_provider.dart';
 import '../widgets/auth_text_field.dart';
 import '../widgets/auth_button.dart';
 import '../widgets/auth_background.dart';
+import '../widgets/web_store_badges.dart';
 import 'register_screen.dart';
 import 'forgot_password_screen.dart';
 import '../widgets/captcha_widget.dart';
@@ -111,7 +112,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                           _buildDivider(),
                           const SizedBox(height: 24),
                           _buildRegisterLink(),
-                          const SizedBox(height: 40),
+                          const WebStoreBadges(),
+                          const SizedBox(height: 36),
                         ],
                       ),
                     ),

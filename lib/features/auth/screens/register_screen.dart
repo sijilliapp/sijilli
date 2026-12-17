@@ -13,6 +13,7 @@ import '../../../core/providers/global_config_provider.dart';
 import 'registration_closed_screen.dart';
 import '../widgets/register_form_widget.dart';
 import '../widgets/auth_background.dart';
+import '../widgets/web_store_badges.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -123,7 +124,8 @@ class _RegisterScreenState extends State<RegisterScreen> with SingleTickerProvid
                           _buildDivider(),
                           const SizedBox(height: 32),
                           _buildLoginLink(),
-                          const SizedBox(height: 40),
+                          const WebStoreBadges(),
+                          const SizedBox(height: 36),
                         ],
                       ),
                     ),
