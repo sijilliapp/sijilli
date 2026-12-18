@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:pocketbase/pocketbase.dart';
 import 'package:sijilli/core/extensions/context_l10n.dart';
 import '../../../models/article.dart';
 import '../../../models/user.dart';
@@ -47,6 +48,7 @@ class _PublicArticleScreenState extends State<PublicArticleScreen> {
   UserModel? _authorProfile;
   bool _isLoading = true;
   String? _error;
+  bool _isDefinitiveNotFound = false;
   // 0 = مطوية (بنر)، 1 = كاملة بزوايا، 2 = ملء شاشة dialog
   int _coverState = 0;
 
@@ -171,94 +173,116 @@ class _PublicArticleScreenState extends State<PublicArticleScreen> {
     setState(() {
       _isLoading = true;
       _error = null;
+      _isDefinitiveNotFound = false;
     });
 
+    Article fetchedArticle;
     try {
       final article = await _articleService.getArticleById(widget.articleId);
-      
+
       // التأكد أن المقال منشور فعلاً
       if (!article.isPublished) {
-        throw Exception(context.l10n.errorArticleNotPublished);
-      }
-
-      // نعرض المقال فوراً بدون انتظار المؤلف حتى لا يتأخر الزائر
-      // إذا كان المؤلف موجوداً ضمن الـ expand نستخدمه مباشرة
-      UserModel? profile = article.author;
-
-      setState(() {
-        _article = article.copyWith(viewsCount: article.viewsCount + 1);
-        _authorProfile = profile;
-        _isLoading = false;
-      });
-
-      // جلب التعليقات في الخلفية
-      if (mounted) {
-        Provider.of<ArticleProvider>(context, listen: false)
-            .fetchComments(article.id)
-            .catchError((_) {});
-      }
-
-      // جلب بيانات المؤلف بشكل مستقل في الخلفية:
-      // نجلبه دائماً للحصول على بيانات محدثة (اسم، صورة، إلخ)
-      // حتى لو كان موجوداً من الـ expand، لأنه قد يكون ناقصاً بعد cold-start
-      _fetchAuthorProfile(widget.username, article.authorId);
-
-      if (mounted) {
-        Provider.of<ArticleProvider>(context, listen: false)
-            .incrementViews(article.id, article: article);
-      }
-
-      // تتبع قراءة المقال للجمهور العابر (الزوار المجهولين)
-      if (mounted) {
-        final currentUserId = PocketBaseClient.instance.pb.authStore.record?.id;
-        if (currentUserId == null || currentUserId != article.authorId) {
-          try {
-            Provider.of<ArticleProvider>(context, listen: false).trackArticleVisit(
-              articleId: article.id,
-              authorId: article.authorId,
-              articleTitle: article.title,
-            );
-          } catch (e) {
-            print('⚠️ Failed to call trackArticleVisit from PublicArticleScreen: $e');
-          }
+        if (mounted) {
+          setState(() {
+            _isDefinitiveNotFound = true;
+            _error = context.l10n.errorArticleNotPublished;
+            _isLoading = false;
+          });
         }
+        removeWebLoader();
+        return;
       }
 
-      // حفظ النسخة محلياً في الـ Cache لتمكين قراءتها لاحقاً دون إنترنت
-      try {
-        final cachedList = await LocalDbService.instance.getArticles();
-        final idx = cachedList.indexWhere((a) => a.id == article.id);
-        if (idx != -1) {
-          cachedList[idx] = article;
-        } else {
-          cachedList.add(article);
-        }
-        await LocalDbService.instance.saveArticles(cachedList);
-      } catch (e) {
-        print('⚠️ Failed to save public article to local DB: $e');
-      }
-
-      removeWebLoader();
+      fetchedArticle = article;
     } catch (e) {
       // محاولة التحميل من قاعدة البيانات المحلية في حال عدم وجود اتصال بالإنترنت
       try {
         final cached = await LocalDbService.instance.getArticles();
         final localArticle = cached.firstWhere((a) => a.id == widget.articleId);
-        setState(() {
-          _article = localArticle;
-          _authorProfile = localArticle.author;
-          _isLoading = false;
-          _error = null;
-        });
+        if (mounted) {
+          setState(() {
+            _article = localArticle;
+            _authorProfile = localArticle.author;
+            _isLoading = false;
+            _error = null;
+            _isDefinitiveNotFound = false;
+          });
+        }
         removeWebLoader();
         return;
       } catch (_) {}
 
-      setState(() {
-        _error = context.l10n.errorFetchingArticle;
-        _isLoading = false;
-      });
+      final isNotFound = e is ClientException && (e.statusCode == 404 || e.statusCode == 403);
+      if (mounted) {
+        setState(() {
+          _isDefinitiveNotFound = isNotFound;
+          _error = context.l10n.errorFetchingArticle;
+          _isLoading = false;
+        });
+      }
       removeWebLoader();
+      return;
+    }
+
+    // نعرض المقال فوراً قبل أي عمليات جانبية كي لا يُسقط أي خطأ ثانوي عرض المقال
+    if (mounted) {
+      setState(() {
+        _article = fetchedArticle.copyWith(viewsCount: fetchedArticle.viewsCount + 1);
+        _authorProfile = fetchedArticle.author;
+        _isLoading = false;
+        _error = null;
+        _isDefinitiveNotFound = false;
+      });
+    }
+    removeWebLoader();
+
+    // العمليات الجانبية معزولة تماماً عن حالة عرض المقال
+    if (mounted) {
+      try {
+        Provider.of<ArticleProvider>(context, listen: false)
+            .fetchComments(fetchedArticle.id)
+            .catchError((_) {});
+      } catch (_) {}
+    }
+
+    _fetchAuthorProfile(widget.username, fetchedArticle.authorId);
+
+    if (mounted) {
+      try {
+        Provider.of<ArticleProvider>(context, listen: false)
+            .incrementViews(fetchedArticle.id, article: fetchedArticle);
+      } catch (e) {
+        print('⚠️ Failed to increment views from PublicArticleScreen: $e');
+      }
+    }
+
+    if (mounted) {
+      final currentUserId = PocketBaseClient.instance.pb.authStore.record?.id;
+      if (currentUserId == null || currentUserId != fetchedArticle.authorId) {
+        try {
+          Provider.of<ArticleProvider>(context, listen: false).trackArticleVisit(
+            articleId: fetchedArticle.id,
+            authorId: fetchedArticle.authorId,
+            articleTitle: fetchedArticle.title,
+          );
+        } catch (e) {
+          print('⚠️ Failed to call trackArticleVisit from PublicArticleScreen: $e');
+        }
+      }
+    }
+
+    // حفظ النسخة محلياً في الـ Cache لتمكين قراءتها لاحقاً دون إنترنت
+    try {
+      final cachedList = await LocalDbService.instance.getArticles();
+      final idx = cachedList.indexWhere((a) => a.id == fetchedArticle.id);
+      if (idx != -1) {
+        cachedList[idx] = fetchedArticle;
+      } else {
+        cachedList.add(fetchedArticle);
+      }
+      await LocalDbService.instance.saveArticles(cachedList);
+    } catch (e) {
+      print('⚠️ Failed to save public article to local DB: $e');
     }
   }
 
@@ -479,6 +503,7 @@ class _PublicArticleScreenState extends State<PublicArticleScreen> {
     }
 
     if (_error != null || _article == null) {
+      final isAr = Localizations.localeOf(context).languageCode == 'ar';
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24.0),
@@ -502,43 +527,84 @@ class _PublicArticleScreenState extends State<PublicArticleScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
-                  Icons.info_outline,
+                Icon(
+                  _isDefinitiveNotFound ? Icons.info_outline : Icons.cloud_off_rounded,
                   size: 48,
-                  color: AppColors.alert,
+                  color: _isDefinitiveNotFound ? AppColors.alert : AppColors.primary,
                 ),
                 const SizedBox(height: 16),
-                const Text(
-                  'لم يعد هذا المقال متاحاً..',
+                Text(
+                  _isDefinitiveNotFound
+                      ? (isAr ? 'لم يعد هذا المقال متاحاً..' : 'This article is no longer available.')
+                      : (isAr
+                          ? 'تعذر الاتصال بالخادم حالياً، قد يكون الخادم في وضع الاستيقاظ.'
+                          : 'Could not reach the server right now. Please try again.'),
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => PublicProfileScreen(usernameOrId: widget.username),
+                if (!_isDefinitiveNotFound) ...[
+                  ElevatedButton.icon(
+                    onPressed: _fetchArticle,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(
+                      isAr ? 'إعادة المحاولة' : 'Retry',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                       ),
-                    );
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
                     ),
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    ),
                   ),
-                  child: const Text(
-                    'قم بالاطلاع على مقالات الكاتب المنشورة',
-                    style: TextStyle(
-                      fontSize: 14,
+                  const SizedBox(height: 10),
+                ] else ...[
+                  ElevatedButton(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => PublicProfileScreen(usernameOrId: widget.username),
+                        ),
+                      );
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    ),
+                    child: Text(
+                      isAr ? 'قم بالاطلاع على مقالات الكاتب المنشورة' : "View author's published articles",
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pushNamedAndRemoveUntil('/main', (route) => false);
+                  },
+                  child: Text(
+                    isAr ? 'الانتقال إلى سجلي' : 'Go to Sijilli',
+                    style: const TextStyle(
+                      color: AppColors.primary,
                       fontWeight: FontWeight.w600,
+                      fontSize: 14,
                     ),
                   ),
                 ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:http/http.dart' as http;
 import '../../../core/services/pocketbase_client.dart';
@@ -66,38 +67,49 @@ class PbArticleService {
     }
   }
 
-  /// جلب مقال واحد بواسطة المعرف (للعامة) مع محاولات إعادة المحاولة عند إسبات السيرفر
+  /// جلب مقال واحد بواسطة المعرف (للعامة) مع محاولات إعادة المحاولة المرنة عند إسبات خادم PocketHost
   Future<Article> getArticleById(String id) async {
     int retries = 0;
-    const maxRetries = 5;
-    const retryDelay = Duration(milliseconds: 1500);
+    const maxRetries = 10;
+    const retryDelay = Duration(milliseconds: 2000);
 
     while (true) {
       try {
-        final record = await _pb.collection(collectionArticles).getOne(
-          id,
-          expand: 'author,tags',
-        );
+        final record = await _pb
+            .collection(collectionArticles)
+            .getOne(
+              id,
+              expand: 'author,tags',
+            )
+            .timeout(const Duration(seconds: 8));
         return Article.fromJson(record.toJson());
       } catch (e) {
         retries++;
-        
+
         bool isTemporary = false;
         if (e is ClientException) {
-          // Retry on connection timeout (408), network issues (0), request aborts, or server wake-up/503 errors
-          if (e.statusCode == 0 || e.statusCode == 408 || e.statusCode >= 500 || e.isAbort) {
+          // 404 / 403 أخطاء نهائية لا تحتاج إعادة محاولة؛ أما 0 / 408 / 429 / 5xx / abort فهي مؤقتة (سبات السيرفر أو الشبكة)
+          if (e.statusCode == 0 ||
+              e.statusCode == 408 ||
+              e.statusCode == 429 ||
+              e.statusCode >= 500 ||
+              e.isAbort) {
             isTemporary = true;
           }
         } else {
+          // TimeoutException / FormatException (صفحة استيقاظ PocketHost HTML) / SocketException
           isTemporary = true;
         }
 
         if (isTemporary && retries < maxRetries) {
+          if (retries == 1) {
+            unawaited(PocketBaseClient.instance.wakeUpServer());
+          }
           print('🔄 [PbArticleService] Temporary error fetching article $id (attempt $retries/$maxRetries): $e. Retrying in ${retryDelay.inMilliseconds}ms...');
           await Future.delayed(retryDelay);
           continue;
         }
-        
+
         print('❌ [PbArticleService] Definitive error or max retries reached for article $id: $e');
         rethrow;
       }

@@ -30,7 +30,14 @@ class AppRouter {
     '/settings',
     '/search',
     '/notifications',
+    '/index.html',
+    '/home',
+    '/app',
+    '/ar',
+    '/en',
   ];
+
+  static final RegExp _pbIdRegex = RegExp(r'^[a-zA-Z0-9]{15}$');
 
   static Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     final name = settings.name;
@@ -54,61 +61,80 @@ class AppRouter {
       );
     }
 
-    // 1. معالجة المسارات المحجوزة (إذا لم تكن في جدول routes الرئيسي)
-    if (reservedRoutes.contains(name)) {
-      return null; // سيستخدم MaterialApp جدول الـ routes العادي
+    // 1. معالجة المسارات المحجوزة والجذرية بأمان (حتى لو كانت مع query params مثل ?fbclid=...)
+    final cleanPath = name.split('?').first.replaceAll(RegExp(r'^/|/$'), '');
+    final lowerCleanPath = cleanPath.toLowerCase();
+    if (cleanPath.isEmpty ||
+        reservedRoutes.contains(name) ||
+        reservedRoutes.contains('/$lowerCleanPath')) {
+      if (name == root || name == main) {
+        return null; // سيستخدم MaterialApp جدول الـ routes/home العادي
+      }
+      return MaterialPageRoute(
+        settings: settings,
+        builder: (context) => const AuthWrapper(),
+      );
     }
 
     // 2. معالجة المسار القديم /profile/username (للتوافق)
     if (name.startsWith('/profile/')) {
-      final usernameOrId = name.replaceFirst('/profile/', '');
-      return MaterialPageRoute(
-        settings: settings,
-        builder: (context) => PublicProfileScreen(usernameOrId: usernameOrId),
-      );
+      final usernameOrId = cleanPath.replaceFirst('profile/', '').split('/').first;
+      if (usernameOrId.isNotEmpty) {
+        return MaterialPageRoute(
+          settings: settings,
+          builder: (context) => PublicProfileScreen(usernameOrId: usernameOrId),
+        );
+      }
     }
 
-    // 3. Catch-all: أي مسار آخر يعتبر إما اسم مستخدم أو مسار لمقال
-    // تنظيف المسار من الاستعلامات والشرطات الزائدة
-    final cleanPath = name.split('?').first.replaceAll(RegExp(r'^/|/$'), '');
-    
-    if (cleanPath.isNotEmpty && !reservedRoutes.contains('/$cleanPath')) {
-      // إذا كان يحتوي على مسار فرعي (مثل hussain/articleId)
-      if (cleanPath.contains('/')) {
-        final parts = cleanPath.split('/');
-        if (parts.length >= 2) {
-          final username = parts[0];
-          final secondPart = parts[1];
-          
-          if (secondPart.toLowerCase() == 'articles' || secondPart.toLowerCase() == 'art') {
-            return MaterialPageRoute(
-              settings: settings,
-              builder: (context) => PublicProfileScreen(
-                usernameOrId: username,
-                initialTabIndex: 1,
-              ),
-            );
-          }
-          
-          final articleId = secondPart;
+    // 3. Catch-all: أي مسار آخر يعتبر إما اسم مستخدم أو مسار لمقال صالح
+    if (cleanPath.contains('/')) {
+      final parts = cleanPath.split('/').where((p) => p.isNotEmpty).toList();
+      if (parts.length >= 2) {
+        final username = parts[0];
+        final secondPart = parts[1];
+
+        if (secondPart.toLowerCase() == 'articles' || secondPart.toLowerCase() == 'art') {
+          return MaterialPageRoute(
+            settings: settings,
+            builder: (context) => PublicProfileScreen(
+              usernameOrId: username,
+              initialTabIndex: 1,
+            ),
+          );
+        }
+
+        // لا نفتح شاشة المقال إلا إذا كان المعرّف بصيغة PocketBase الحقيقية (15 حرفاً/رقماً)
+        if (_pbIdRegex.hasMatch(secondPart)) {
           return MaterialPageRoute(
             settings: settings,
             builder: (context) => PublicArticleScreen(
               username: username,
-              articleId: articleId,
+              articleId: secondPart,
             ),
           );
         }
-      }
 
-      // مسار اسم مستخدم فقط (مثل hussain)
+        // أي مسار فرعي غير صالح يعيد الزائر بأمان لشاشة التطبيق/الدخول بدلاً من شاشة خطأ المقال
+        return MaterialPageRoute(
+          settings: settings,
+          builder: (context) => const AuthWrapper(),
+        );
+      }
+    }
+
+    // مسار اسم مستخدم فقط (مثل hussain) - نتجنب أسماء الملفات مثل .html/.js/.png
+    if (cleanPath.contains('.html') || cleanPath.contains('.js') || cleanPath.contains('.css')) {
       return MaterialPageRoute(
         settings: settings,
-        builder: (context) => PublicProfileScreen(usernameOrId: cleanPath),
+        builder: (context) => const AuthWrapper(),
       );
     }
 
-    return null;
+    return MaterialPageRoute(
+      settings: settings,
+      builder: (context) => PublicProfileScreen(usernameOrId: cleanPath),
+    );
   }
 
   /// معالجة نقر الإشعار وتوجيه المستخدم للمكان الصحيح
